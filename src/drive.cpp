@@ -81,8 +81,11 @@ struct Move {
   float distL = 0, distR = 0;  // Soll-Strecken der Räder in mm
   float total = 0;             // Strecke des Rads mit dem längeren Weg
   float vMax = 0;
-  float s = 0, v = 0;          // geplanter Weg / Geschwindigkeit entlang 'total'
-  float a = 0;                 // aktuelle Beschleunigung (wird sanft aufgebaut)
+  float sTrap = 0, vTrap = 0;  // Grobplan (Trapez mit sanftem Anfahren)
+  float a = 0;                 // Beschleunigung des Grobplans (wird sanft aufgebaut)
+  float hist[SMOOTH_STEPS] = {};  // letzte Werte von sTrap für den gleitenden Mittelwert
+  int histIdx = 0;
+  float s = 0, v = 0;          // geglätteter Plan: Sollweg / Sollgeschwindigkeit entlang 'total'
   float steer = 0;             // Lenkversatz in mm (rechtes Rad +, linkes Rad -)
   float integL = 0, integR = 0;
   long startL = 0, startR = 0;
@@ -226,9 +229,9 @@ float speed() { return mv.active ? mv.v : 0.0f; }
 
 void shortenTo(float remainingMm) {
   if (!mv.active || mv.distL != mv.distR || mv.distL <= 0) return;  // nur Geradeaus vorwärts
-  // nicht kürzer als der Bremsweg, sonst ruckt der Roboter
-  float brakeDist = mv.v * mv.v / (2.0f * ACCEL_MM_S2);
-  float newTotal = mv.s + max(remainingMm, brakeDist);
+  // nicht kürzer als der Bremsweg des Grobplans, sonst ruckt der Roboter
+  float brakeEnd = mv.sTrap + mv.vTrap * mv.vTrap / (2.0f * ACCEL_MM_S2);
+  float newTotal = max(mv.s + remainingMm, brakeEnd);
   if (newTotal < mv.total) {
     mv.total = newTotal;
     mv.distL = mv.distR = newTotal;
@@ -238,23 +241,38 @@ void shortenTo(float remainingMm) {
 void update(float dt, float steerRadS) {
   if (!mv.active) return;
 
-  // Plan: hochrampen, rechtzeitig vor dem Ziel bremsen
-  float rest = mv.total - mv.s;
+  // Grobplan (Trapez): hochrampen, rechtzeitig vor dem Ziel bremsen
+  float rest = mv.total - mv.sTrap;
   float vBrake = sqrtf(2.0f * ACCEL_MM_S2 * max(rest, 0.0f));
   float vTarget = min(mv.vMax, vBrake);
-  if (mv.s == 0 && mv.v == 0) mv.v = min(V_START_MM_S, vTarget);  // nicht unter der Mindestdrehzahl starten
-  if (mv.v < vTarget) {
-    // Sanft anfahren: Die Beschleunigung steigt langsam bis ACCEL_MM_S2 (kein Ruck beim Start).
+  if (mv.sTrap == 0 && mv.vTrap == 0) mv.vTrap = min(V_START_MM_S, vTarget);  // nicht unter der Mindestdrehzahl starten
+  if (mv.vTrap < vTarget) {
+    // Sanft anfahren: Die Beschleunigung steigt langsam bis ACCEL_MM_S2.
     // Kurz vor der Höchstgeschwindigkeit wird sie wieder abgebaut, damit er weich einläuft.
     float aUp = min(mv.a + JERK_MM_S3 * dt, ACCEL_MM_S2);
-    float aLimit = sqrtf(2.0f * JERK_MM_S3 * max(vTarget - mv.v, 0.0f));
+    float aLimit = sqrtf(2.0f * JERK_MM_S3 * max(vTarget - mv.vTrap, 0.0f));
     mv.a = min(aUp, max(aLimit, JERK_MM_S3 * dt));
-    mv.v = min(mv.v + mv.a * dt, vTarget);
+    mv.vTrap = min(mv.vTrap + mv.a * dt, vTarget);
   } else {
-    mv.v = vTarget;  // Bremskurve
+    mv.vTrap = vTarget;  // Bremskurve
     mv.a = 0;
   }
-  mv.s = min(mv.s + mv.v * dt, mv.total);
+  mv.sTrap = min(mv.sTrap + mv.vTrap * dt, mv.total);
+
+  // Feinplan: gleitender Mittelwert des Grobplans über SMOOTH_STEPS Regeltakte. Das macht aus dem
+  // Trapez eine S-Kurve: Bremsen setzt sanft ein und läuft sanft aus (kein Nicken/Wippen beim
+  // Anhalten). Der Mittelwert ändert die Strecke nicht, er kommt nur SMOOTH_STEPS Takte später an.
+  mv.hist[mv.histIdx] = mv.sTrap;
+  mv.histIdx = (mv.histIdx + 1) % SMOOTH_STEPS;
+  float sum = 0;
+  bool allDone = true;
+  for (int i = 0; i < SMOOTH_STEPS; i++) {
+    sum += mv.hist[i];
+    if (mv.hist[i] < mv.total) allDone = false;
+  }
+  float sNew = allDone ? mv.total : min(sum / SMOOTH_STEPS, mv.total);
+  mv.v = (sNew - mv.s) / dt;
+  mv.s = sNew;
 
   // Lenken: das rechte Rad etwas vor, das linke etwas zurück (bzw. umgekehrt)
   if (mv.wallSteer && mv.s < mv.total) {

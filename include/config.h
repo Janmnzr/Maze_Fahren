@@ -70,6 +70,10 @@ constexpr float MM_PER_COUNT = PI * WHEEL_DIAMETER_MM / COUNTS_PER_WHEEL_REV;
 constexpr uint32_t CONTROL_MS     = 20;      // Regeltakt 50 Hz
 constexpr float ACCEL_MM_S2       = 400.0f;  // maximale Beschleunigung beim Anfahren und Bremsen
 constexpr float JERK_MM_S3        = 1600.0f; // so schnell baut sich die Beschleunigung auf (0 -> max in 0,25 s)
+// Glättung des Fahrplans (gleitender Mittelwert über so viele Regeltakte, 12 x 20 ms = 0,24 s):
+// Anfahren und vor allem Bremsen setzen weich ein, der Roboter nickt/wippt nicht. 1 = aus (wie früher).
+// Größer = weicher, aber jede Fahrt dauert um diese Zeit länger.
+constexpr int SMOOTH_STEPS        = 12;
 constexpr float V_START_MM_S      = 40.0f;   // Startgeschwindigkeit: langsamer läuft ein N20 nicht gleichmäßig
 // Vorsteuerung auf dem Boden gemessen (7 V): ca. PWM 30 beim Anfahren, ca. 65 bei 180 mm/s.
 // Die Werte hier gelten bei 5 V (TUNED_AT_V) und werden automatisch auf SUPPLY_V umgerechnet.
